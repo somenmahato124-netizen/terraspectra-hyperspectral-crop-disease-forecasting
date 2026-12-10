@@ -74,6 +74,18 @@ def get_disease_risk_grid(refresh: bool = False):
         raise HTTPException(status_code=500, detail=f"Disease risk inference failed: {str(exc)}")
 
 
+@app.get("/api/historical-scans")
+def get_historical_scans():
+    try:
+        from temporal_history import build_temporal_scans
+        return build_temporal_scans(base_geojson_path=RISK_GEOJSON_PATH)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Temporal history failed: {str(exc)}")
+
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
