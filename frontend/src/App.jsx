@@ -7,27 +7,37 @@ import { createDiseaseHeatmapLayer } from './components/DiseaseHeatmapLayer';
 import AnalyticsSidebar from './components/AnalyticsSidebar';
 import LayerControls from './components/LayerControls';
 import TimelineSlider from './components/TimelineSlider';
+import MapSearchBar from './components/MapSearchBar';
 
 mapboxgl.accessToken =
   import.meta.env.VITE_MAPBOX_TOKEN ||
   import.meta.env.VITE_MAPBOX_ACCESS_TOKEN;
 
-const SAMPLE_FARM_GEOJSON = {
-  type: 'FeatureCollection',
-  features: [
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+
+const BASE_SATELLITE_STYLE = {
+  version: 8,
+  sources: {
+    'google-hybrid': {
+      type: 'raster',
+      tiles: [
+        'https://mt0.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}',
+        'https://mt1.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}',
+        'https://mt2.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}',
+        'https://mt3.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}'
+      ],
+      tileSize: 256,
+      maxzoom: 21,
+      attribution: 'High-Res Reference ©2026 Google'
+    }
+  },
+  layers: [
     {
-      type: 'Feature',
-      properties: { name: 'Sector A - Wheat & Paddy Farm', area_acres: 1000 },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [[
-          [78.9500, 20.5800],
-          [78.9750, 20.5800],
-          [78.9750, 20.6050],
-          [78.9500, 20.6050],
-          [78.9500, 20.5800]
-        ]]
-      }
+      id: 'google-hybrid-layer',
+      type: 'raster',
+      source: 'google-hybrid',
+      minzoom: 0,
+      maxzoom: 22
     }
   ]
 };
@@ -36,65 +46,126 @@ export default function App() {
   const mapContainer = useRef(null);
   const map = useRef(null);
   const overlayRef = useRef(null);
+  const searchMarkerRef = useRef(null);
 
-  const [farmStats, setFarmStats] = useState(null);
+  const [targetCoords, setTargetCoords] = useState({
+    lng: 86.04575,
+    lat: 23.37513,
+    name: 'Mahuda, Purulia'
+  });
+
+  const [showLiveS2Photo, setShowLiveS2Photo] = useState(true);
+  const [plotScale, setPlotScale] = useState(45);
+  const plotScaleRef = useRef(45);
+  const [selectedFieldPoint, setSelectedFieldPoint] = useState(null);
+
   const [analytics, setAnalytics] = useState(null);
   const [temporalScans, setTemporalScans] = useState([]);
   const [scanIndex, setScanIndex] = useState(3);
   const [riskGeoJson, setRiskGeoJson] = useState(null);
+  const [farmBoundary, setFarmBoundary] = useState(null);
 
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [showBoundary, setShowBoundary] = useState(true);
-  const [opacity, setOpacity] = useState(0.72);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [opacity, setOpacity] = useState(0.45);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [hoverInfo, setHoverInfo] = useState(null);
 
   useEffect(() => {
-    fetch('http://127.0.0.1:8000/api/farm-metadata')
-      .then((res) => res.json())
-      .then(setFarmStats)
-      .catch(() => null);
-
-    fetch('http://127.0.0.1:8000/api/analytics-summary')
-      .then((res) => res.json())
-      .then(setAnalytics)
-      .catch(() => null);
-
-    fetch('http://127.0.0.1:8000/api/historical-scans')
-      .then((res) => res.json())
-      .then((scans) => {
-        setTemporalScans(scans);
-        setScanIndex(scans.length - 1);
-        if (scans.length > 0) setRiskGeoJson(scans[scans.length - 1].geojson);
-      })
-      .catch(() => {
-        fetch('http://127.0.0.1:8000/api/disease-risk')
-          .then((res) => res.json())
-          .then(setRiskGeoJson)
-          .catch(() => null);
-      });
-  }, []);
+    plotScaleRef.current = plotScale;
+    if (selectedFieldPoint) {
+      analyzeClickedField(selectedFieldPoint.lng, selectedFieldPoint.lat, plotScale);
+    }
+  }, [plotScale]);
 
   useEffect(() => {
     if (temporalScans[scanIndex]) {
       setRiskGeoJson(temporalScans[scanIndex].geojson);
+      setAnalytics(temporalScans[scanIndex].analytics);
+      setFarmBoundary(temporalScans[scanIndex].boundary);
     }
   }, [scanIndex, temporalScans]);
+
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !m.isStyleLoaded()) return;
+
+    const tileUrl = analytics?.live_tile_url;
+
+    if (m.getLayer('sentinel2-live-layer')) {
+      m.removeLayer('sentinel2-live-layer');
+    }
+    if (m.getSource('sentinel2-live-source')) {
+      m.removeSource('sentinel2-live-source');
+    }
+
+    if (showLiveS2Photo && tileUrl) {
+      m.addSource('sentinel2-live-source', {
+        type: 'raster',
+        tiles: [tileUrl],
+        tileSize: 256,
+        maxzoom: 14
+      });
+      m.addLayer({
+        id: 'sentinel2-live-layer',
+        type: 'raster',
+        source: 'sentinel2-live-source',
+        paint: {
+          'raster-opacity': 0.58
+        }
+      });
+    }
+  }, [analytics, showLiveS2Photo]);
+
+  const analyzeClickedField = async (lng, lat, scaleM = plotScaleRef.current) => {
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/auto-detect-field?lng=${lng}&lat=${lat}&scale_m=${scaleM}`
+      );
+      const scans = await res.json();
+      setTemporalScans(scans);
+      const latestIdx = scans.length - 1;
+      setScanIndex(latestIdx);
+      if (scans[latestIdx]) {
+        setRiskGeoJson(scans[latestIdx].geojson);
+        setAnalytics(scans[latestIdx].analytics);
+        setFarmBoundary(scans[latestIdx].boundary);
+      }
+      setSidebarOpen(true);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     if (map.current) return;
     map.current = new mapboxgl.Map({
       container: mapContainer.current,
-      style: 'mapbox://styles/mapbox/satellite-streets-v12',
-      center: [78.9629, 20.5937],
-      zoom: 12.5,
-      pitch: 50,
-      bearing: -15
+      style: BASE_SATELLITE_STYLE,
+      center: [targetCoords.lng, targetCoords.lat],
+      zoom: 17.2,
+      pitch: 0,
+      bearing: 0
     });
 
     map.current.on('load', () => {
       overlayRef.current = new MapboxOverlay({ interleaved: false, layers: [] });
       map.current.addControl(overlayRef.current);
+    });
+
+    map.current.on('click', (e) => {
+      const { lng, lat } = e.lngLat;
+      const label = `Field Plot (${lat.toFixed(5)}°N, ${lng.toFixed(5)}°E)`;
+      setSelectedFieldPoint({ lng, lat });
+      setTargetCoords({ lng, lat, name: label });
+
+      if (searchMarkerRef.current) searchMarkerRef.current.remove();
+      searchMarkerRef.current = new mapboxgl.Marker({ color: '#4ade80' })
+        .setLngLat([lng, lat])
+        .setPopup(new mapboxgl.Popup({ offset: 25 }).setText(label))
+        .addTo(map.current);
+
+      analyzeClickedField(lng, lat);
     });
 
     map.current.addControl(new mapboxgl.NavigationControl(), 'top-right');
@@ -109,29 +180,59 @@ export default function App() {
   useEffect(() => {
     if (!overlayRef.current) return;
 
-    const boundaryLayer = showBoundary
-      ? new GeoJsonLayer({
-          id: 'farm-boundary-layer',
-          data: SAMPLE_FARM_GEOJSON,
-          filled: false,
-          stroked: true,
-          getLineColor: [22, 163, 74, 255],
-          getLineWidth: 4,
-          lineWidthMinPixels: 2
-        })
-      : null;
+    const boundaryLayer =
+      showBoundary && farmBoundary
+        ? new GeoJsonLayer({
+            id: 'farm-boundary-layer',
+            data: farmBoundary,
+            filled: false,
+            stroked: true,
+            getLineColor: [74, 222, 128, 255],
+            getLineWidth: 4,
+            lineWidthMinPixels: 3
+          })
+        : null;
 
-    const heatmapLayer = createDiseaseHeatmapLayer({
-      geojsonData: riskGeoJson,
-      visible: showHeatmap,
-      opacity,
-      onHoverCell: (info) => setHoverInfo(info)
-    });
+    const heatmapLayer =
+      showHeatmap && riskGeoJson
+        ? createDiseaseHeatmapLayer({
+            geojsonData: riskGeoJson,
+            visible: showHeatmap,
+            opacity,
+            onHoverCell: (info) => setHoverInfo(info)
+          })
+        : null;
 
     overlayRef.current.setProps({
       layers: [boundaryLayer, heatmapLayer].filter(Boolean)
     });
-  }, [riskGeoJson, showHeatmap, showBoundary, opacity]);
+  }, [riskGeoJson, farmBoundary, showHeatmap, showBoundary, opacity]);
+
+  const handleSelectLocation = ({ lng, lat, placeName }) => {
+    const shortName = placeName.split(',')[0];
+    setTargetCoords({ lng, lat, name: shortName });
+    if (map.current) {
+      map.current.flyTo({
+        center: [lng, lat],
+        zoom: 17.2,
+        pitch: 0,
+        essential: true
+      });
+    }
+  };
+
+  const handleClearAnalysis = () => {
+    setSelectedFieldPoint(null);
+    setRiskGeoJson(null);
+    setFarmBoundary(null);
+    setAnalytics(null);
+    setTemporalScans([]);
+    setSidebarOpen(false);
+    if (searchMarkerRef.current) {
+      searchMarkerRef.current.remove();
+      searchMarkerRef.current = null;
+    }
+  };
 
   const handleExportCsv = () => {
     if (!riskGeoJson?.features) return;
@@ -144,70 +245,192 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'terraspectra_disease_forecast.csv';
+    a.download = `terraspectra_plot_analysis.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   return (
     <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
-      <div ref={mapContainer} style={{ width: '100%', height: '100%' }} />
+      <div ref={mapContainer} style={{ width: '100%', height: '100%', cursor: 'crosshair' }} />
 
-      {/* Top-Left Live GIS & Hybrid 3D-CNN/ViT Card */}
+      <MapSearchBar
+        mapboxToken={mapboxgl.accessToken}
+        onSelectLocation={handleSelectLocation}
+      />
+
+      {/* Left Sidebar Flex Column */}
       <div
         style={{
           position: 'absolute',
           top: 16,
           left: 16,
-          backgroundColor: 'rgba(15, 23, 42, 0.92)',
-          color: '#f8fafc',
-          padding: '14px 18px',
-          borderRadius: '10px',
-          border: '1px solid rgba(34, 197, 94, 0.45)',
-          fontFamily: 'sans-serif',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '10px',
           zIndex: 10,
-          minWidth: '240px'
+          maxHeight: 'calc(100vh - 150px)',
+          overflowY: 'auto'
         }}
       >
-        <h2 style={{ margin: 0, fontSize: '18px', color: '#4ade80' }}>TerraSpectra GIS</h2>
-        <p style={{ margin: '4px 0 8px', fontSize: '12px', color: '#cbd5e1' }}>
-          Sector A • 1,000 Acres • 3D-CNN + ViT
-        </p>
-        <div style={{ fontSize: '11px', color: '#94a3b8', borderTop: '1px solid #334155', paddingTop: '8px' }}>
-          {farmStats ? (
-            <>
-              <div>Bands: {farmStats.original_bands} → {farmStats.pca_components} PCA</div>
-              <div>Grid: {farmStats.grid_dimensions.height}x{farmStats.grid_dimensions.width} px ({farmStats.crs})</div>
-            </>
-          ) : (
-            <div>Pipeline: 200 Bands → 15 PCA → 3D-CNN + ViT</div>
+        <div
+          style={{
+            backgroundColor: 'rgba(15, 23, 42, 0.92)',
+            color: '#f8fafc',
+            padding: '14px 16px',
+            borderRadius: '10px',
+            border: '1px solid rgba(34, 197, 94, 0.45)',
+            fontFamily: 'sans-serif',
+            width: '265px',
+            boxSizing: 'border-box'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h2 style={{ margin: 0, fontSize: '18px', color: '#4ade80' }}>TerraSpectra GIS</h2>
+            <span
+              style={{
+                backgroundColor: 'rgba(22, 163, 74, 0.25)',
+                color: '#4ade80',
+                border: '1px solid #22c55e',
+                borderRadius: '999px',
+                padding: '2px 8px',
+                fontSize: '10px',
+                fontWeight: 'bold'
+              }}
+            >
+              ● LIVE S2
+            </span>
+          </div>
+
+          <p style={{ margin: '4px 0 8px', fontSize: '12px', color: '#cbd5e1' }}>
+            {targetCoords.name} • 3D-CNN + ViT
+          </p>
+
+          {analytics?.live_tile_url && (
+            <button
+              onClick={() => setShowLiveS2Photo((prev) => !prev)}
+              style={{
+                width: '100%',
+                marginBottom: '8px',
+                backgroundColor: showLiveS2Photo ? '#0284c7' : '#1e293b',
+                color: '#f8fafc',
+                border: '1px solid #38bdf8',
+                borderRadius: '6px',
+                padding: '6px 8px',
+                fontSize: '11px',
+                fontWeight: '600',
+                cursor: 'pointer'
+              }}
+            >
+              {showLiveS2Photo
+                ? `🛰️ Live Sentinel-2 Photo ON (${analytics.satellite_date})`
+                : '🛰️ Show Live Sentinel-2 Photo'}
+            </button>
+          )}
+
+          <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '8px' }}>
+            Click any field plot on map to analyze
+          </div>
+
+          <div style={{ display: 'flex', gap: '5px', alignItems: 'center', marginBottom: '6px' }}>
+            <span style={{ fontSize: '11px', color: '#94a3b8' }}>Plot Size:</span>
+            {[
+              { label: 'Small', val: 30 },
+              { label: 'Medium', val: 50 },
+              { label: 'Large', val: 85 }
+            ].map((opt) => (
+              <button
+                key={opt.val}
+                onClick={() => setPlotScale(opt.val)}
+                style={{
+                  flex: 1,
+                  backgroundColor: plotScale === opt.val ? '#16a34a' : '#1e293b',
+                  color: '#fff',
+                  border: '1px solid #334155',
+                  borderRadius: '5px',
+                  padding: '4px 6px',
+                  fontSize: '10px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer'
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {riskGeoJson && (
+            <button
+              onClick={handleClearAnalysis}
+              style={{
+                width: '100%',
+                marginTop: '4px',
+                backgroundColor: '#334155',
+                color: '#f8fafc',
+                border: '1px solid #64748b',
+                borderRadius: '6px',
+                padding: '6px',
+                fontSize: '11px',
+                cursor: 'pointer'
+              }}
+            >
+              Clear Selected Plot
+            </button>
           )}
         </div>
+
+        {riskGeoJson && (
+          <LayerControls
+            showHeatmap={showHeatmap}
+            setShowHeatmap={setShowHeatmap}
+            showBoundary={showBoundary}
+            setShowBoundary={setShowBoundary}
+            opacity={opacity}
+            setOpacity={setOpacity}
+          />
+        )}
       </div>
 
-      <LayerControls
-        showHeatmap={showHeatmap}
-        setShowHeatmap={setShowHeatmap}
-        showBoundary={showBoundary}
-        setShowBoundary={setShowBoundary}
-        opacity={opacity}
-        setOpacity={setOpacity}
-      />
+      {/* Live Satellite Proof Banner */}
+      {analytics?.satellite_scene_id && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '64px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            backgroundColor: 'rgba(15, 23, 42, 0.9)',
+            color: '#e2e8f0',
+            border: '1px solid rgba(56, 189, 248, 0.5)',
+            borderRadius: '999px',
+            padding: '4px 14px',
+            fontSize: '11px',
+            fontFamily: 'sans-serif',
+            zIndex: 15,
+            whiteSpace: 'nowrap'
+          }}
+        >
+          🛰️ Real Satellite Pass: <strong style={{ color: '#4ade80' }}>{analytics.satellite_date}</strong> • Cloud: <strong>{analytics.cloud_cover}%</strong> • ID: <span style={{ color: '#38bdf8' }}>{analytics.satellite_scene_id.slice(0, 24)}...</span>
+        </div>
+      )}
 
-      <AnalyticsSidebar
-        analytics={analytics}
-        isOpen={sidebarOpen}
-        onToggle={() => setSidebarOpen((prev) => !prev)}
-      />
+      {analytics && (
+        <AnalyticsSidebar
+          analytics={analytics}
+          isOpen={sidebarOpen}
+          onToggle={() => setSidebarOpen((prev) => !prev)}
+        />
+      )}
 
-      <TimelineSlider
-        scans={temporalScans}
-        activeIndex={scanIndex}
-        onChangeIndex={setScanIndex}
-        onExportCsv={handleExportCsv}
-      />
+      {temporalScans.length > 0 && (
+        <TimelineSlider
+          scans={temporalScans}
+          activeIndex={scanIndex}
+          onChangeIndex={setScanIndex}
+          onExportCsv={handleExportCsv}
+        />
+      )}
 
-      {/* Bottom-Left Risk Legend */}
       <div
         style={{
           position: 'absolute',

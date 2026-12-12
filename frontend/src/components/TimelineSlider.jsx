@@ -5,6 +5,13 @@ export default function TimelineSlider({ scans, activeIndex, onChangeIndex, onEx
 
   const activeStage = scans[activeIndex] || scans[scans.length - 1];
 
+  const formatTickLabel = (s) => {
+    if (s.stage_id === 'current') return 'Latest';
+    const match = s.label && s.label.match(/\((\d{4}-\d{2}-\d{2})\)/);
+    if (match) return match[1].slice(5); // MM-DD
+    return s.stage_id.replace('w_minus_', '-') + 'w';
+  };
+
   return (
     <div
       style={{
@@ -25,7 +32,7 @@ export default function TimelineSlider({ scans, activeIndex, onChangeIndex, onEx
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
         <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#38bdf8' }}>
-          ⏳ {activeStage.label}
+          🛰️ {activeStage.label}
         </span>
         <button
           onClick={onExportCsv}
@@ -57,7 +64,7 @@ export default function TimelineSlider({ scans, activeIndex, onChangeIndex, onEx
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginTop: '4px' }}>
         {scans.map((s, idx) => (
           <span key={s.stage_id} style={{ color: idx === activeIndex ? '#4ade80' : '#94a3b8' }}>
-            {s.stage_id === 'current' ? 'Now' : s.stage_id.replace('w_minus_', '-')}w
+            {formatTickLabel(s)}
           </span>
         ))}
       </div>

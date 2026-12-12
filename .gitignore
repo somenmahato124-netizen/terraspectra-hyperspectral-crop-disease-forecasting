@@ -23,3 +23,9 @@ Thumbs.db
 *.tif
 
 *.pth
+
+.env
+frontend/.env
+__pycache__/
+*.pyc
+node_modules/
